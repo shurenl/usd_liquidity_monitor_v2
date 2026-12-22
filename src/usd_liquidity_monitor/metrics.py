@@ -7,7 +7,15 @@ from collections.abc import Mapping
 import numpy as np
 import pandas as pd
 
-from .config import COMPONENT_WEIGHTS, REGIME_THRESHOLDS
+from .config import (
+    COMPONENT_WEIGHTS,
+    CORE_DAILY_SERIES,
+    FFILL_LIMIT_DAILY,
+    FFILL_LIMIT_WEEKLY,
+    FUNDING_SUBWEIGHTS,
+    REGIME_THRESHOLDS,
+    WEEKLY_SERIES,
+)
 
 BUSINESS_DAY_FREQ = "B"
 ROLLING_WINDOW = 252
@@ -34,6 +42,34 @@ def _reindex_business_days(df: pd.DataFrame) -> pd.DataFrame:
     end = pd.Timestamp(df.index.max()).normalize()
     idx = pd.date_range(start=start, end=end, freq=BUSINESS_DAY_FREQ)
     return df.reindex(idx)
+
+
+def _ffill_limited(wide: pd.DataFrame) -> pd.DataFrame:
+    """Forward-fill gaps (holidays, weekly releases) with a bounded limit and no back-fill.
+
+    The old `ffill().bfill()` filled without limit (a dead feed kept printing its last value)
+    and back-filled the start of the window (look-ahead).
+    """
+
+    out = wide.copy()
+    for col in out.columns:
+        limit = FFILL_LIMIT_WEEKLY if col in WEEKLY_SERIES else FFILL_LIMIT_DAILY
+        out[col] = out[col].ffill(limit=limit)
+    return out
+
+
+def core_asof_date(wide: pd.DataFrame) -> pd.Timestamp | None:
+    """Latest date on which every core daily input has a real observation."""
+
+    last_dates = []
+    for col in CORE_DAILY_SERIES:
+        if col not in wide.columns:
+            return None
+        valid = wide[col].dropna()
+        if valid.empty:
+            return None
+        last_dates.append(valid.index.max())
+    return min(last_dates)
 
 
 def _rolling_z_winsorized(series: pd.Series, window: int = ROLLING_WINDOW) -> pd.Series:
@@ -66,11 +102,22 @@ def compute_features(raw_df: pd.DataFrame) -> pd.DataFrame:
         .sort_index()
         .apply(pd.to_numeric, errors="coerce")
     )
+    asof = core_asof_date(wide)
+    if asof is not None:
+        # Cut the panel where the core daily data ends, so the last rows are real
+        # observations rather than forward-filled copies (this caused the F/C delta bug).
+        wide = wide.loc[wide.index <= asof]
     wide = _reindex_business_days(wide)
-    wide = wide.ffill().bfill()
+    wide = _ffill_limited(wide)
 
     sofr = _col_or_nan(wide, "sofr")
     iorb = _col_or_nan(wide, "iorb")
+    if "ioer" in wide.columns:
+        # IORB replaced IOER on 2021-07-29; splice so long backtests keep a policy anchor.
+        iorb = iorb.combine_first(_col_or_nan(wide, "ioer"))
+    effr = _col_or_nan(wide, "effr")
+    sofr_p1 = _col_or_nan(wide, "sofr_p1")
+    sofr_p99 = _col_or_nan(wide, "sofr_p99")
     tga = _col_or_nan(wide, "tga")
     reserves = _col_or_nan(wide, "reserves")
     hy_oas = _col_or_nan(wide, "hy_oas")
@@ -80,6 +127,8 @@ def compute_features(raw_df: pd.DataFrame) -> pd.DataFrame:
 
     features = pd.DataFrame(index=wide.index)
     features["funding_spread"] = sofr - iorb
+    features["funding_dispersion"] = sofr_p99 - sofr_p1
+    features["funding_secured_unsecured"] = sofr - effr
     features["fiscal_delta20_tga"] = tga.diff(DELTA_WINDOW)
     features["reserves_delta20_detrended"] = reserves_detrended.diff(DELTA_WINDOW)
     features["credit_hy_oas"] = hy_oas
@@ -120,6 +169,27 @@ def _classify_regime_dynamic(ulsi: float, q70: float, q85: float, q95: float) ->
     return "Stress"
 
 
+def _funding_pillar(wide: pd.DataFrame, out: pd.DataFrame) -> pd.Series:
+    """Funding factor: weighted average of z-scored overnight sub-factors.
+
+    SOFR - IORB is required; the dispersion and secured/unsecured legs are optional and
+    their weight is spread over the legs that are present on each date.
+    """
+
+    sub_z: dict[str, pd.Series] = {}
+    for name in FUNDING_SUBWEIGHTS:
+        z = _rolling_z_winsorized(_col_or_nan(wide, name))
+        out[f"z_{name}"] = z
+        sub_z[name] = z
+
+    weights = pd.DataFrame({name: FUNDING_SUBWEIGHTS[name] * sub_z[name].notna() for name in sub_z})
+    values = pd.DataFrame({name: sub_z[name] for name in sub_z})
+    total_w = weights.sum(axis=1)
+    pillar = (values.fillna(0.0) * weights).sum(axis=1) / total_w.where(total_w > 0)
+    # Without the core spread there is no funding reading.
+    return pillar.where(sub_z["funding_spread"].notna())
+
+
 def compute_ulsi(features_df: pd.DataFrame, weights: Mapping[str, float] | None = None) -> pd.DataFrame:
     """Compute ULSI v2 and component contributions.
 
@@ -144,7 +214,7 @@ def compute_ulsi(features_df: pd.DataFrame, weights: Mapping[str, float] | None 
     wide = _reindex_business_days(wide)
 
     out = pd.DataFrame(index=wide.index)
-    out["F_t"] = _rolling_z_winsorized(_col_or_nan(wide, "funding_spread"))
+    out["F_t"] = _funding_pillar(wide, out)
     out["G_t"] = _rolling_z_winsorized(_col_or_nan(wide, "fiscal_delta20_tga"))
     out["R_t"] = _rolling_z_winsorized(-_col_or_nan(wide, "reserves_delta20_detrended"))
     out["C_t"] = _rolling_z_winsorized(_col_or_nan(wide, "credit_hy_oas"))

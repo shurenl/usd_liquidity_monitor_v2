@@ -5,13 +5,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 import io
+import os
+from pathlib import Path
 import time
 from typing import Iterable
 
 import pandas as pd
 import requests
 
-from .config import DEFAULT_START_DATE, FRED_CSV_URL, NYFED_SOFR_URL, SERIES_SPECS
+from .config import DEFAULT_START_DATE, FRED_API_URL, FRED_CSV_URL, NYFED_SOFR_URL, SERIES_SPECS
+
+# fredgraph.csv has been seen rejecting the default python-requests agent from CI runners.
+HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; usd-liquidity-monitor/0.2)"}
+CACHE_DIR_ENV = "ULSI_CACHE_DIR"
 
 
 @dataclass(frozen=True)
@@ -24,6 +30,7 @@ class SyncStatus:
     row_count: int
     latest_date: date | None
     message: str = ""
+    from_cache: bool = False
 
 
 def _request_with_retry(
@@ -40,7 +47,7 @@ def _request_with_retry(
     last_error: Exception | None = None
     for idx in range(attempts):
         try:
-            response = session.get(url, params=params, timeout=timeout)
+            response = session.get(url, params=params, timeout=timeout, headers=HTTP_HEADERS)
             response.raise_for_status()
             return response
         except requests.RequestException as exc:
@@ -61,7 +68,42 @@ def _normalize_series_frame(df: pd.DataFrame, date_col: str, value_col: str, sou
     return out[["date", "value", "source"]]
 
 
+def _fetch_fred_api(series_id: str, start: date, end: date, api_key: str, session: requests.Session | None = None) -> pd.DataFrame:
+    """Official FRED API (needs a free key); far more reliable than fredgraph.csv from CI."""
+
+    sess = session or requests.Session()
+    params = {
+        "series_id": series_id,
+        "api_key": api_key,
+        "file_type": "json",
+        "observation_start": start.isoformat(),
+        "observation_end": end.isoformat(),
+    }
+    response = _request_with_retry(sess, FRED_API_URL, params=params)
+    rows = response.json().get("observations", [])
+    if not rows:
+        return pd.DataFrame(columns=["date", "value", "source"])
+    data = pd.DataFrame({"date": [r.get("date") for r in rows], "value": [r.get("value") for r in rows]})
+    return _normalize_series_frame(data, date_col="date", value_col="value", source="fred")
+
+
 def _fetch_fred_series(series_id: str, start: date, end: date, session: requests.Session | None = None) -> pd.DataFrame:
+    api_key = os.environ.get("FRED_API_KEY", "").strip()
+    api_error: Exception | None = None
+    if api_key:
+        try:
+            return _fetch_fred_api(series_id, start=start, end=end, api_key=api_key, session=session)
+        except Exception as exc:  # fall through to fredgraph.csv
+            api_error = exc
+    try:
+        return _fetch_fredgraph_csv(series_id, start=start, end=end, session=session)
+    except Exception as exc:
+        if api_error is not None:
+            raise RuntimeError(f"FRED API: {api_error}; fredgraph: {exc}") from exc
+        raise
+
+
+def _fetch_fredgraph_csv(series_id: str, start: date, end: date, session: requests.Session | None = None) -> pd.DataFrame:
     sess = session or requests.Session()
     params = {
         "id": series_id,
@@ -80,7 +122,11 @@ def _fetch_fred_series(series_id: str, start: date, end: date, session: requests
     return _normalize_series_frame(raw, date_col=date_col, value_col=value_col, source="fred")
 
 
-def _fetch_nyfed_sofr(start: date, end: date, session: requests.Session | None = None) -> pd.DataFrame:
+def _fetch_nyfed_sofr(
+    start: date, end: date, session: requests.Session | None = None, field: str = "percentRate"
+) -> pd.DataFrame:
+    """SOFR rate, or another field of the same NY Fed record (percentiles, volumeInBillions)."""
+
     sess = session or requests.Session()
     params = {
         "startDate": start.isoformat(),
@@ -94,10 +140,10 @@ def _fetch_nyfed_sofr(start: date, end: date, session: requests.Session | None =
     data = pd.DataFrame(
         {
             "effectiveDate": [row.get("effectiveDate") for row in rows],
-            "percentRate": [row.get("percentRate") for row in rows],
+            field: [row.get(field) for row in rows],
         }
     )
-    return _normalize_series_frame(data, date_col="effectiveDate", value_col="percentRate", source="nyfed")
+    return _normalize_series_frame(data, date_col="effectiveDate", value_col=field, source="nyfed")
 
 
 def fetch_series(series_name: str, start: date, end: date) -> pd.DataFrame:
@@ -113,23 +159,68 @@ def fetch_series(series_name: str, start: date, end: date) -> pd.DataFrame:
     if spec is None:
         raise KeyError(f"Unknown series_name: {series_name}")
 
-    primary_error: Exception | None = None
+    def _run(source: str, series_id: str) -> pd.DataFrame:
+        if source == "fred":
+            return _fetch_fred_series(series_id, start=start, end=end)
+        if source == "nyfed" and series_id.split(":")[0] == "SOFR":
+            field = series_id.split(":", 1)[1] if ":" in series_id else "percentRate"
+            return _fetch_nyfed_sofr(start=start, end=end, field=field)
+        raise ValueError(f"Unsupported source mapping: {source}:{series_id}")
+
     try:
-        if spec.source == "fred":
-            return _fetch_fred_series(spec.series_id, start=start, end=end)
-        if spec.source == "nyfed" and spec.series_id == "SOFR":
-            return _fetch_nyfed_sofr(start=start, end=end)
-        raise ValueError(f"Unsupported source mapping: {spec.source}:{spec.series_id}")
+        return _run(spec.source, spec.series_id)
     except Exception as exc:
-        primary_error = exc
+        primary_error: Exception = exc
 
-    if spec.fallback_source == "fred" and spec.fallback_series_id:
-        return _fetch_fred_series(spec.fallback_series_id, start=start, end=end)
+    if spec.fallback_source and spec.fallback_series_id:
+        try:
+            return _run(spec.fallback_source, spec.fallback_series_id)
+        except Exception as fallback_error:
+            raise RuntimeError(
+                f"Failed to fetch {series_name}: {spec.source}: {_short(primary_error)}; "
+                f"{spec.fallback_source}: {_short(fallback_error)}"
+            ) from fallback_error
 
-    if spec.fallback_source == "nyfed" and spec.fallback_series_id == "SOFR":
-        return _fetch_nyfed_sofr(start=start, end=end)
+    # Keep the real reason: the Dec-19 outage only ever showed "Failed to fetch X".
+    raise RuntimeError(f"Failed to fetch {series_name}: {spec.source}: {_short(primary_error)}") from primary_error
 
-    raise RuntimeError(f"Failed to fetch {series_name}") from primary_error
+
+def _short(exc: Exception, limit: int = 160) -> str:
+    text = f"{type(exc).__name__}: {exc}"
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _cache_dir() -> Path | None:
+    raw = os.environ.get(CACHE_DIR_ENV, "").strip()
+    return Path(raw) if raw else None
+
+
+def _read_cache(series_name: str) -> pd.DataFrame:
+    folder = _cache_dir()
+    if folder is None:
+        return pd.DataFrame(columns=["date", "value", "source"])
+    path = folder / f"{series_name}.csv"
+    if not path.exists():
+        return pd.DataFrame(columns=["date", "value", "source"])
+    cached = pd.read_csv(path)
+    cached["date"] = pd.to_datetime(cached["date"], errors="coerce")
+    cached["value"] = pd.to_numeric(cached["value"], errors="coerce")
+    return cached.dropna(subset=["date", "value"])[["date", "value", "source"]]
+
+
+def _write_cache(series_name: str, frame: pd.DataFrame) -> None:
+    folder = _cache_dir()
+    if folder is None or frame.empty:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    parts = [part for part in (_read_cache(series_name), frame[["date", "value", "source"]]) if not part.empty]
+    merged = pd.concat(parts, ignore_index=True)
+    merged["date"] = pd.to_datetime(merged["date"], errors="coerce")
+    # Fresh observations win over cached ones (revisions, e.g. FRED back-fills).
+    merged = merged.drop_duplicates(subset=["date"], keep="last").sort_values("date")
+    out = merged.copy()
+    out["date"] = out["date"].dt.strftime("%Y-%m-%d")
+    out.to_csv(folder / f"{series_name}.csv", index=False)
 
 
 def fetch_all_series(start: date, end: date, series_names: Iterable[str] | None = None) -> tuple[pd.DataFrame, dict[str, SyncStatus]]:
@@ -142,6 +233,8 @@ def fetch_all_series(start: date, end: date, series_names: Iterable[str] | None 
     for name in names:
         try:
             frame = fetch_series(name, start=start, end=end)
+            if frame.empty:
+                raise ValueError("source returned no rows")
             frame = frame.copy()
             frame["series_name"] = name
             frames.append(frame[["date", "series_name", "value", "source"]])
@@ -154,18 +247,27 @@ def fetch_all_series(start: date, end: date, series_names: Iterable[str] | None 
                 row_count=int(frame.shape[0]),
                 latest_date=latest,
             )
+            try:
+                _write_cache(name, frame)
+            except Exception:  # noqa: BLE001 - cache is best-effort; never fail a fetch because of it
+                pass
         except Exception as exc:
             spec = SERIES_SPECS[name]
+            cached = _read_cache(name)
+            cached = cached[(cached["date"] >= pd.Timestamp(start)) & (cached["date"] <= pd.Timestamp(end))]
+            if not cached.empty:
+                cached = cached.copy()
+                cached["series_name"] = name
+                frames.append(cached[["date", "series_name", "value", "source"]])
             statuses[name] = SyncStatus(
                 series_name=name,
                 source=spec.source,
                 success=False,
-                row_count=0,
-                latest_date=None,
+                row_count=int(cached.shape[0]),
+                latest_date=None if cached.empty else cached["date"].max().date(),
                 message=str(exc),
+                from_cache=not cached.empty,
             )
-            if spec.required:
-                continue
 
     if not frames:
         empty = pd.DataFrame(columns=["date", "series_name", "value", "source"])

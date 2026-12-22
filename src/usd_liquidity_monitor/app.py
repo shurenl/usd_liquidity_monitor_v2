@@ -58,7 +58,7 @@ FACTOR_LABELS: dict[str, str] = {
 }
 
 FACTOR_FORMULAS: dict[str, str] = {
-    "F_t": "Formula: F_t = z_score(SOFR - IORB)",
+    "F_t": "Formula: F_t = 0.50 z(SOFR - IORB) + 0.25 z(SOFR p99 - p1) + 0.25 z(SOFR - EFFR)",
     "G_t": "Formula: G_t = z_score(TGA_t - TGA_{t-20})",
     "R_t": "Formula: R_t = z_score(-(Reserves - MA252(Reserves))_t + (Reserves - MA252(Reserves))_{t-20})",
     "C_t": "Formula: C_t = z_score(HY_OAS)",
