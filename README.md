@@ -20,6 +20,8 @@ A Python app to monitor USD liquidity stress on a daily basis using public data.
 
 - `spread_policy = EFFR - IORB`
 - `spread_repo = SOFR - IORB`
+- `funding_dispersion = SOFR p99 - SOFR p1`
+- `funding_secured_unsecured = SOFR - EFFR`
 - `pressure_reserve = -delta(reserves, 20D)`
 - `pressure_tga = delta(TGA, 20D)`
 - `pressure_on_rrp = -delta(ON_RRP, 20D)`
@@ -30,6 +32,76 @@ A Python app to monitor USD liquidity stress on a daily basis using public data.
 - `pressure_frontend_jump = delta(2Y, 20D)`
 - `pressure_market = z(VIX) + z(MOVE_proxy) + z(DXY)`
 - `ULSI = sum(weight_i * z_component_i)`
+
+## Merged from ESI-Lite (v0.2)
+
+ULSI and the separate ESI-Lite (Eurodollar Stress Index Lite) daily report both measured
+overnight USD funding stress, mostly from the same SOFR print, pulled from the same FRED /
+NY Fed feeds (they failed on the same days, 2026-12-19 to 12-21). They are now one report.
+
+ULSI composite (weights sum to 1):
+
+| Pillar | Weight | Definition |
+|---|---|---|
+| Funding (F) | 0.40 | 0.50 z(SOFR - IORB) + 0.25 z(SOFR p99 - p1) + 0.25 z(SOFR - EFFR) |
+| Fiscal (G) | 0.20 | z(TGA 20D change) |
+| Reserves (R) | 0.20 | z(-(detrended reserves 20D change)) |
+| Credit (C) | 0.20 | z(HY OAS) |
+
+Regime: Normal < 0.5 <= Watch < 1.0 <= Tight < 1.5 <= Stress (fixed cut-offs on the
+ULSI scale). The old rolling-quantile label is still computed as `regime_rolling`.
+
+IORB is spliced with IOER before 2021-07-29. Funding legs other than SOFR - IORB are
+optional; their weight is spread over the legs present that day.
+
+What came over from ESI-Lite:
+
+- SOFR - OBFR (secured vs unsecured) -> kept as SOFR - EFFR (EFFR and OBFR differ by ~0-1bp
+  and EFFR is already fetched).
+- SOFR 20D volatility -> replaced by the cross-sectional SOFR p99 - p1 spread, which measures
+  dispersion on the day without jumping when the Fed moves.
+- SOFR volume -> monitor only (published by NY Fed; ESI-Lite's version went negative, which
+  suggests it was a change, not a level).
+
+What was dropped, and why: SOFR level, OBFR level, their 5D changes and "30D avg SOFR - SOFR"
+all move one-for-one with the policy rate. Together they were ~57% of ESI-Lite's weight, so
+the 2026-12-10 hike read as "Tight" funding. ESI-Lite's own validation page failed all three
+historical events (2019-09 repo spike, 2020-03 COVID, 2023-03 regional banks). BIS USD credit
+(quarterly, ~6 months stale, weight 0) is left out of the score.
+
+Data handling changes:
+
+- Panel is cut at the last date with SOFR, IORB and HY OAS all published ("Data as of" in
+  the report), so the daily delta compares two real observations, not forward-filled copies.
+- Forward fill is bounded (5 business days daily, 10 weekly) and there is no back-fill.
+- FRED is read through the official API when `FRED_API_KEY` is set, with fredgraph.csv as
+  fallback; fetch errors keep their real reason in the report.
+- `ULSI_CACHE_DIR` keeps a last-good CSV per series; the workflow commits it daily.
+- Subject line leads with the data date and flags a repeat of the same data.
+
+### Backtest (2026-12-30)
+
+`scripts/dump_history.py` (or the daily workflow with `task=dump-history`) fetches every
+input from 2015; `scripts/backtest.py history.csv` replays ULSI. FRED serves ICE BofA HY
+OAS for the last 3 years only (from 2023-12-31), so the production index (HY credit leg)
+starts 2024-12. To see earlier episodes the backtest also runs a variant with Moody's
+Baa - 10Y (BAA10Y) as the credit leg; that variant starts 2019-03 (SOFR starts 2018-04).
+
+| Episode | Baa variant peak, fixed regime | rolling-quantile regime |
+|---|---|---|
+| 2019-09-17 repo spike | 2.44 Stress | NA (not enough history) |
+| 2020-03 dash for cash | 1.38 Tight | Stress |
+| 2023-03 SVB | 0.04 Normal | Normal |
+| 2025-10-31 month-end, heavy SRF use | 2.13 Stress | Stress |
+| 2025-12-31 year-end | 1.00 Watch | Watch |
+
+Share of days in Tight/Stress, Baa variant: 2021 0% fixed vs 17% rolling; 2022 4% vs 23%;
+2023 3% vs 20%; 2025 17% vs 26%. SVB is missed: funding spreads stayed calm and Fed lending
+raised reserves; ULSI measures funding/plumbing stress, not bank-solvency stress.
+
+The old main-branch code back-filled every series to the start of the window, so its
+history before Dec 2023 carries a constant HY OAS (and pre-2018 a constant SOFR); its
+reading for 2020-03 was -0.90 (Normal).
 
 ## Leveraged ETF Fragility Sub-Index
 

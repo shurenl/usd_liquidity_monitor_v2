@@ -6,7 +6,9 @@ import argparse
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 import io
+import json
 import os
+from pathlib import Path
 import socket
 import smtplib
 from urllib.parse import urlparse
@@ -19,6 +21,7 @@ from .data import fetch_all_series
 from .dashboard import build_alert_objects, build_dashboard_table, format_alerts_for_display, summarize_data_quality
 from .lev_etf_fragility import compute_lev_etf_fragility
 from .lev_etf_integration import build_forward_target, compose_candidate_ulsi_with_lev, fit_ols_residual, spearman_ic
+from .config import REGIME_CUTS
 from .metrics import compute_features, compute_ulsi
 
 EXTERNAL_MONITOR_SPECS: dict[str, dict[str, str]] = {
@@ -336,7 +339,9 @@ def _build_report_bundle(as_of: date, lookback_days: int = 365 * 3) -> dict[str,
 
     latest = ulsi_df.dropna(subset=["ulsi"]).tail(1)
     if latest.empty:
-        lines.append("No valid ULSI value found in current lookback window.")
+        lines.append("DATA INCOMPLETE: no ULSI reading could be computed.")
+        lines.append("")
+        lines.extend(_sync_summary_lines(statuses))
         report_text = "\n".join(lines)
         return {
             "report_text": report_text,
@@ -349,9 +354,13 @@ def _build_report_bundle(as_of: date, lookback_days: int = 365 * 3) -> dict[str,
             "statuses": statuses,
             "as_of": as_of,
             "lev_etf": lev_etf,
+            "data_date": None,
+            "ulsi_value": None,
+            "regime": "NA",
         }
 
     latest_row = latest.iloc[0]
+    data_date = pd.Timestamp(latest_row["date"]).date()
     ulsi_value = float(latest_row["ulsi"])
     regime = str(latest_row.get("regime", "NA"))
     alert = bool(latest_row.get("alert_flag", False))
@@ -363,12 +372,14 @@ def _build_report_bundle(as_of: date, lookback_days: int = 365 * 3) -> dict[str,
     delta_20d = float(ulsi_hist.iloc[-1] - ulsi_hist.iloc[-21]) if ulsi_hist.shape[0] >= 21 else np.nan
 
     lines.append("[ULSI Snapshot]")
+    lines.append(f"- Data as of: {data_date.isoformat()} (last date with SOFR, IORB and HY OAS all published)")
     lines.append(f"- Current ULSI: {ulsi_value:.3f}")
-    lines.append(f"- Regime: {regime}")
+    lines.append(f"- Regime: {regime} (fixed cut-offs {REGIME_CUTS[0]} / {REGIME_CUTS[1]} / {REGIME_CUTS[2]})")
     lines.append(
-        f"- Rolling 252D quantiles (q70/q85/q95): {q70:.3f} / {q85:.3f} / {q95:.3f}"
+        f"- For reference, rolling 252D quantiles (q70/q85/q95): {q70:.3f} / {q85:.3f} / {q95:.3f}"
+        f" -> old relative label: {latest_row.get('regime_rolling', 'NA')}"
         if pd.notna(q70) and pd.notna(q85) and pd.notna(q95)
-        else "- Rolling 252D quantiles (q70/q85/q95): NA"
+        else "- For reference, rolling 252D quantiles (q70/q85/q95): NA"
     )
     lines.append(f"- Alert: {'ON' if alert else 'OFF'}")
     lines.append(f"- 20D change: {delta_20d:+.3f}" if not np.isnan(delta_20d) else "- 20D change: NA")
@@ -384,6 +395,8 @@ def _build_report_bundle(as_of: date, lookback_days: int = 365 * 3) -> dict[str,
             lines.append(f"- {item['label']}: current={latest_text}, delta={delta_text}")
     else:
         lines.append("- No valid component values available.")
+    lines.extend(_funding_detail_lines(ulsi_df, table_df))
+    lines.extend(_context_lines(data_date, table_df))
 
     lines.append("")
     lines.append("[Tech Equity Impact]")
@@ -426,12 +439,7 @@ def _build_report_bundle(as_of: date, lookback_days: int = 365 * 3) -> dict[str,
         lines.append(f"- Unavailable: {lev_etf.get('error', 'unknown error')}")
 
     lines.append("")
-    lines.append("[Data Sync Summary]")
-    failures = [name for name, status in statuses.items() if not status.success]
-    lines.append(f"- Total series: {len(statuses)}")
-    lines.append(f"- Failed series count: {len(failures)}")
-    if failures:
-        lines.append(f"- Failed series: {', '.join(sorted(failures))}")
+    lines.extend(_sync_summary_lines(statuses))
 
     report_text = "\n".join(lines)
     return {
@@ -445,7 +453,100 @@ def _build_report_bundle(as_of: date, lookback_days: int = 365 * 3) -> dict[str,
         "statuses": statuses,
         "as_of": as_of,
         "lev_etf": lev_etf,
+        "data_date": data_date,
+        "ulsi_value": ulsi_value,
+        "regime": regime,
     }
+
+
+FUNDING_LEGS = {
+    "z_funding_spread": ("SOFR - IORB", "raw_sofr", "raw_iorb", 0.50),
+    "z_funding_dispersion": ("SOFR p99 - p1", "raw_sofr_p99", "raw_sofr_p1", 0.25),
+    "z_funding_secured_unsecured": ("SOFR - EFFR", "raw_sofr", "raw_effr", 0.25),
+}
+
+
+def _funding_detail_lines(ulsi_df: pd.DataFrame, table_df: pd.DataFrame) -> list[str]:
+    """Funding pillar legs (merged from ESI-Lite) with their spread in bp and z-score."""
+
+    out = ["- Funding legs (weight within F):"]
+    valid = ulsi_df.dropna(subset=["F_t"]) if "F_t" in ulsi_df.columns else pd.DataFrame()
+    if valid.empty:
+        return out + ["  - NA"]
+    row = valid.iloc[-1]
+    raw_row = pd.Series(dtype=float)
+    if not table_df.empty and "date" in table_df.columns:
+        match = table_df[pd.to_datetime(table_df["date"]) == pd.Timestamp(row["date"])]
+        if not match.empty:
+            raw_row = match.iloc[-1]
+    for z_col, (label, a, b, weight) in FUNDING_LEGS.items():
+        z = pd.to_numeric(pd.Series([row.get(z_col)]), errors="coerce").iloc[0]
+        spread = np.nan
+        if a in raw_row.index and b in raw_row.index:
+            spread = (pd.to_numeric(raw_row[a], errors="coerce") - pd.to_numeric(raw_row[b], errors="coerce")) * 100
+        spread_text = f"{spread:+.1f}bp" if pd.notna(spread) else "NA"
+        z_text = f"{z:+.2f}" if pd.notna(z) else "NA"
+        out.append(f"  - {label} ({weight:.0%}): {spread_text}, z={z_text}")
+    return out
+
+
+def _is_calendar_window(day: date) -> str | None:
+    """Month-, quarter- or year-end window: last 3 calendar days of a month or its first day."""
+
+    ts = pd.Timestamp(day)
+    month_end = ts + pd.offsets.MonthEnd(0)
+    if (month_end - ts).days > 3 and ts.day != 1:
+        return None
+    ref = month_end if ts.day != 1 else ts - pd.Timedelta(days=1)
+    if ref.month == 12:
+        return "year-end"
+    if ref.month in (3, 6, 9):
+        return "quarter-end"
+    return "month-end"
+
+
+def _context_lines(data_date: date, table_df: pd.DataFrame) -> list[str]:
+    """Reading aids that do not feed ULSI: calendar window, SRF take-up, Baa credit cross-check."""
+
+    out = ["", "[Context (not in ULSI)]"]
+    window = _is_calendar_window(data_date)
+    out.append(
+        f"- Calendar: {window} window. Since 2019, 47% of the top-5% funding-factor days fell within"
+        " 3 days of a month-end (18% of all days), so part of a spike here is seasonal."
+        if window
+        else "- Calendar: no month-end window."
+    )
+    if table_df.empty or "date" not in table_df.columns:
+        return out
+    tbl = table_df.copy()
+    tbl["date"] = pd.to_datetime(tbl["date"], errors="coerce")
+    tbl = tbl.set_index("date").sort_index()
+    if "raw_srf_usage" in tbl.columns:
+        srf = pd.to_numeric(tbl["raw_srf_usage"], errors="coerce").dropna()
+        if not srf.empty:
+            out.append(f"- Standing Repo Facility take-up: ${srf.iloc[-1]:.1f}bn on {srf.index[-1].date()} (20D max ${srf.tail(20).max():.1f}bn)")
+    if "raw_baa_10y" in tbl.columns:
+        baa = pd.to_numeric(tbl["raw_baa_10y"], errors="coerce").dropna()
+        if baa.shape[0] >= 252:
+            window_vals = baa.tail(252)
+            z = (baa.iloc[-1] - window_vals.mean()) / window_vals.std(ddof=0)
+            out.append(f"- Credit cross-check, Baa - 10Y: {baa.iloc[-1]:.2f}pp, 252D z={z:+.2f} (C uses HY OAS)")
+    return out
+
+
+def _sync_summary_lines(statuses: dict[str, object]) -> list[str]:
+    lines = ["[Data Sync Summary]"]
+    failures = {name: st for name, st in statuses.items() if not st.success}
+    lines.append(f"- Total series: {len(statuses)}")
+    lines.append(f"- Failed series count: {len(failures)}")
+    for name, st in sorted(failures.items()):
+        cache_note = (
+            f" -> using cached data through {st.latest_date}"
+            if getattr(st, "from_cache", False) and st.latest_date
+            else " -> no cached data"
+        )
+        lines.append(f"  - {name}: {st.message}{cache_note}")
+    return lines
 
 
 def generate_daily_report(as_of: date, lookback_days: int = 365 * 3) -> str:
@@ -598,7 +699,7 @@ def _render_components_page(pdf, bundle: dict[str, object]) -> None:
         "C_t": "Credit Factor (C)",
     }
     formula_map = {
-        "F_t": "F_t = z_score(SOFR - IORB)",
+        "F_t": "F_t = .50 z(SOFR-IORB) + .25 z(SOFR p99-p1) + .25 z(SOFR-EFFR)",
         "G_t": "G_t = z_score(TGA_t - TGA_t-20)",
         "R_t": "R_t = z_score(-(DetrendedRes_t - DetrendedRes_t-20))\nDetrendedRes = Reserves - MA252(Reserves)",
         "C_t": "C_t = z_score(HY_OAS)",
@@ -1162,6 +1263,35 @@ def send_email_report(
         ) from exc
 
 
+def build_subject(bundle: dict[str, object], run_date: date) -> str:
+    """Subject leads with the DATA date (what the numbers describe), not the send date."""
+
+    data_date = bundle.get("data_date")
+    if data_date is None:
+        return f"[ULSI Daily] DATA INCOMPLETE | run {run_date.isoformat()}"
+    subject = f"[ULSI Daily] {data_date} | ULSI {float(bundle['ulsi_value']):.2f} | {bundle.get('regime', 'NA')}"
+    if _same_data_as_last_report(str(data_date)):
+        subject += " | no new data"
+    return subject
+
+
+def _same_data_as_last_report(data_date: str) -> bool:
+    """Remember the last data date in the cache folder so repeats are flagged, not silent."""
+
+    folder = os.getenv("ULSI_CACHE_DIR", "").strip()
+    if not folder:
+        return False
+    path = Path(folder) / "last_report.json"
+    previous = None
+    try:
+        previous = json.loads(path.read_text()).get("data_date") if path.exists() else None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"data_date": data_date}))
+    except (OSError, ValueError):
+        return False
+    return previous == data_date
+
+
 def _required_env(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
@@ -1239,8 +1369,7 @@ def main() -> None:
     report_pdf = generate_pdf_report(bundle)
 
     tz = _resolve_timezone(args.timezone or os.getenv("REPORT_TIMEZONE"), fallback="Asia/Shanghai")
-    subject_date = datetime.now(tz).strftime("%Y-%m-%d")
-    subject = f"[ULSI Daily] {subject_date}"
+    subject = build_subject(bundle, run_date=datetime.now(tz).date())
     pdf_filename = f"ulsi_daily_report_{args.as_of.isoformat()}.pdf"
 
     if args.save_pdf:
