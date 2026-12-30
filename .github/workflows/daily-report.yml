@@ -7,6 +7,12 @@ on:
     # GitHub may start scheduled runs late under load; workflow_dispatch reruns on demand.
     - cron: "30 1 * * 2-6"
   workflow_dispatch:
+    inputs:
+      task:
+        description: "report = build and email the daily report; dump-history = upload full input history as an artifact (no email)"
+        default: report
+        type: choice
+        options: [report, dump-history]
 
 permissions:
   contents: write   # commit the data cache back to the repo
@@ -36,7 +42,22 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e .
 
+      - name: Dump input history (no email)
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'dump-history'
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: python scripts/dump_history.py --start 2015-01-01 --out history.csv
+
+      - name: Upload input history
+        if: github.event_name == 'workflow_dispatch' && inputs.task == 'dump-history'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ulsi-input-history
+          path: history.csv
+          retention-days: 7
+
       - name: Generate and send report
+        if: github.event_name != 'workflow_dispatch' || inputs.task != 'dump-history'
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}   # optional but strongly recommended
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
@@ -54,7 +75,7 @@ jobs:
       # also counts as repository activity, so GitHub stops auto-disabling the schedule
       # after 60 quiet days (it did on 2026-05-04 and 2026-08-01).
       - name: Commit data cache
-        if: always()
+        if: always() && (github.event_name != 'workflow_dispatch' || inputs.task != 'dump-history')
         run: |
           git config user.name "ulsi-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
