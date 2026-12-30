@@ -142,3 +142,27 @@ def test_fred_api_key_is_used_first(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(data, "_fetch_fredgraph_csv", lambda *a, **k: calls.append("csv"))
     out = data._fetch_fred_series("DFF", date(2024, 1, 1), date(2024, 1, 5))
     assert calls == ["api"] and out.shape[0] == 1
+
+
+def test_request_gives_up_on_a_trickling_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    import requests
+
+    class _Slow:
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_content(self, chunk_size: int):  # type: ignore[no-untyped-def]
+            while True:
+                yield b"x"
+
+        def close(self) -> None:
+            return None
+
+    class _Session:
+        def get(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            return _Slow()
+
+    monkeypatch.setattr(data, "REQUEST_DEADLINE_SECONDS", 0.05)
+    monkeypatch.setattr(data.time, "sleep", lambda s: None)
+    with pytest.raises(requests.Timeout):
+        data._request_with_retry(_Session(), "https://example.invalid", params={})  # type: ignore[arg-type]

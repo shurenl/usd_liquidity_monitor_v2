@@ -15,8 +15,10 @@ import requests
 
 from .config import DEFAULT_START_DATE, FRED_API_URL, FRED_CSV_URL, NYFED_SOFR_URL, SERIES_SPECS
 
-# fredgraph.csv has been seen rejecting the default python-requests agent from CI runners.
-HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; usd-liquidity-monitor/0.2)"}
+# Hard wall-clock limit per HTTP attempt. requests' own timeout only bounds each socket
+# read, so a server that trickles bytes can hold a call open indefinitely (a 2026-12-30
+# run sat on the first FRED request for 28 minutes until the job was cancelled).
+REQUEST_DEADLINE_SECONDS = 60
 CACHE_DIR_ENV = "ULSI_CACHE_DIR"
 
 
@@ -47,8 +49,17 @@ def _request_with_retry(
     last_error: Exception | None = None
     for idx in range(attempts):
         try:
-            response = session.get(url, params=params, timeout=timeout, headers=HTTP_HEADERS)
+            started = time.monotonic()
+            response = session.get(url, params=params, timeout=(10, timeout), stream=True)
             response.raise_for_status()
+            chunks: list[bytes] = []
+            for chunk in response.iter_content(chunk_size=65536):
+                chunks.append(chunk)
+                if time.monotonic() - started > REQUEST_DEADLINE_SECONDS:
+                    response.close()
+                    raise requests.Timeout(f"no complete response within {REQUEST_DEADLINE_SECONDS}s")
+            response._content = b"".join(chunks)
+            response._content_consumed = True
             return response
         except requests.RequestException as exc:
             last_error = exc
@@ -231,6 +242,7 @@ def fetch_all_series(start: date, end: date, series_names: Iterable[str] | None 
     statuses: dict[str, SyncStatus] = {}
 
     for name in names:
+        t0 = time.monotonic()
         try:
             frame = fetch_series(name, start=start, end=end)
             if frame.empty:
@@ -247,6 +259,7 @@ def fetch_all_series(start: date, end: date, series_names: Iterable[str] | None 
                 row_count=int(frame.shape[0]),
                 latest_date=latest,
             )
+            print(f"[sync] {name}: {frame.shape[0]} rows to {latest} ({time.monotonic() - t0:.1f}s)", flush=True)
             try:
                 _write_cache(name, frame)
             except Exception:  # noqa: BLE001 - cache is best-effort; never fail a fetch because of it
@@ -268,6 +281,7 @@ def fetch_all_series(start: date, end: date, series_names: Iterable[str] | None 
                 message=str(exc),
                 from_cache=not cached.empty,
             )
+            print(f"[sync] {name}: FAILED ({time.monotonic() - t0:.1f}s) {exc}", flush=True)
 
     if not frames:
         empty = pd.DataFrame(columns=["date", "series_name", "value", "source"])
