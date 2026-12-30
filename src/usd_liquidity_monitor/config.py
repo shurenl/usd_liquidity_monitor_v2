@@ -48,6 +48,11 @@ SERIES_SPECS: dict[str, SeriesSpec] = {
     "cp_3m": SeriesSpec(source="fred", series_id="CPF3M"),
     "ig_oas": SeriesSpec(source="fred", series_id="BAMLC0A0CM"),
     "hy_oas": SeriesSpec(source="fred", series_id="BAMLH0A0HYM2"),
+    # Moody's Baa corporate yield minus 10Y Treasury. FRED serves ICE BofA OAS series for the
+    # last 3 years only; BAA10Y goes back to 1986, so the credit factor has real history.
+    "baa_10y": SeriesSpec(source="fred", series_id="BAA10Y", required=False),
+    # Standing Repo Facility take-up (overnight repo operations, $bn).
+    "srf_usage": SeriesSpec(source="fred", series_id="RPONTSYD", required=False),
     "dxy": SeriesSpec(source="fred", series_id="DTWEXBGS"),
     "vix": SeriesSpec(source="fred", series_id="VIXCLS"),
     "nasdaq_composite": SeriesSpec(source="fred", series_id="NASDAQCOM", required=False),
