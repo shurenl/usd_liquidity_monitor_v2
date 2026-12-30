@@ -1,0 +1,30 @@
+name: Dump input history (backtest data)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+      - run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+      - name: Fetch 2015-today
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+        run: python scripts/dump_history.py --start 2015-01-01 --out history.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ulsi-input-history
+          path: history.csv
+          retention-days: 7
