@@ -290,7 +290,7 @@ def main() -> None:
     c1.metric("Current ULSI", f"{latest_row['ulsi']:.2f}", f"{delta:+.2f}")
     c1.caption("Interpretation: higher ULSI implies stronger USD liquidity stress; delta is vs. the previous observation.")
     c2.metric("Regime", _regime_label(latest_row["regime"]))
-    c2.caption("Thresholds: regime uses rolling 252-day quantile cutoffs (q70/q85/q95).")
+    c2.caption("Thresholds: fixed cut-offs 0.5 / 1.0 / 1.5 (Watch / Tight / Stress); rolling q70/q85/q95 shown for reference.")
     c3.metric("Alert", "ON" if bool(latest_row["alert_flag"]) else "OFF")
     c3.caption("Rule: alert triggers when ULSI stays above 1.5 for 3 consecutive days.")
 

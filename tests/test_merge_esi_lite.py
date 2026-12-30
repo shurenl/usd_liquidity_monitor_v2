@@ -166,3 +166,11 @@ def test_request_gives_up_on_a_trickling_server(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(data.time, "sleep", lambda s: None)
     with pytest.raises(requests.Timeout):
         data._request_with_retry(_Session(), "https://example.invalid", params={})  # type: ignore[arg-type]
+
+
+def test_regime_uses_fixed_cutoffs() -> None:
+    from usd_liquidity_monitor.metrics import _classify_regime_fixed
+
+    assert [_classify_regime_fixed(x) for x in (0.2, 0.7, 1.2, 1.6, float("nan"))] == [
+        "Normal", "Watch", "Tight", "Stress", "NA"
+    ]

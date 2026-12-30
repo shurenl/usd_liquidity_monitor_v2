@@ -21,6 +21,7 @@ from .data import fetch_all_series
 from .dashboard import build_alert_objects, build_dashboard_table, format_alerts_for_display, summarize_data_quality
 from .lev_etf_fragility import compute_lev_etf_fragility
 from .lev_etf_integration import build_forward_target, compose_candidate_ulsi_with_lev, fit_ols_residual, spearman_ic
+from .config import REGIME_CUTS
 from .metrics import compute_features, compute_ulsi
 
 EXTERNAL_MONITOR_SPECS: dict[str, dict[str, str]] = {
@@ -373,11 +374,12 @@ def _build_report_bundle(as_of: date, lookback_days: int = 365 * 3) -> dict[str,
     lines.append("[ULSI Snapshot]")
     lines.append(f"- Data as of: {data_date.isoformat()} (last date with SOFR, IORB and HY OAS all published)")
     lines.append(f"- Current ULSI: {ulsi_value:.3f}")
-    lines.append(f"- Regime: {regime}")
+    lines.append(f"- Regime: {regime} (fixed cut-offs {REGIME_CUTS[0]} / {REGIME_CUTS[1]} / {REGIME_CUTS[2]})")
     lines.append(
-        f"- Rolling 252D quantiles (q70/q85/q95): {q70:.3f} / {q85:.3f} / {q95:.3f}"
+        f"- For reference, rolling 252D quantiles (q70/q85/q95): {q70:.3f} / {q85:.3f} / {q95:.3f}"
+        f" -> old relative label: {latest_row.get('regime_rolling', 'NA')}"
         if pd.notna(q70) and pd.notna(q85) and pd.notna(q95)
-        else "- Rolling 252D quantiles (q70/q85/q95): NA"
+        else "- For reference, rolling 252D quantiles (q70/q85/q95): NA"
     )
     lines.append(f"- Alert: {'ON' if alert else 'OFF'}")
     lines.append(f"- 20D change: {delta_20d:+.3f}" if not np.isnan(delta_20d) else "- 20D change: NA")

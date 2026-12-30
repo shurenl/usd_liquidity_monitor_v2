@@ -13,6 +13,7 @@ from .config import (
     FFILL_LIMIT_DAILY,
     FFILL_LIMIT_WEEKLY,
     FUNDING_SUBWEIGHTS,
+    REGIME_CUTS,
     REGIME_THRESHOLDS,
     WEEKLY_SERIES,
 )
@@ -157,6 +158,18 @@ def _validate_weights(weights: Mapping[str, float]) -> dict[str, float]:
     return {k: float(v) for k, v in weights.items()}
 
 
+def _classify_regime_fixed(ulsi: float, cuts: tuple[float, float, float] = REGIME_CUTS) -> str:
+    if pd.isna(ulsi):
+        return "NA"
+    if ulsi < cuts[0]:
+        return "Normal"
+    if ulsi < cuts[1]:
+        return "Watch"
+    if ulsi < cuts[2]:
+        return "Tight"
+    return "Stress"
+
+
 def _classify_regime_dynamic(ulsi: float, q70: float, q85: float, q95: float) -> str:
     if any(pd.isna(v) for v in (ulsi, q70, q85, q95)):
         return "NA"
@@ -236,7 +249,9 @@ def compute_ulsi(features_df: pd.DataFrame, weights: Mapping[str, float] | None 
     out["q85_252"] = out["ulsi"].rolling(window=ROLLING_WINDOW, min_periods=ROLLING_WINDOW).quantile(0.85)
     out["q95_252"] = out["ulsi"].rolling(window=ROLLING_WINDOW, min_periods=ROLLING_WINDOW).quantile(0.95)
 
-    out["regime"] = [
+    out["regime"] = [_classify_regime_fixed(ulsi) for ulsi in out["ulsi"]]
+    # Old relative label (rolling quantiles of ULSI itself), kept for comparison.
+    out["regime_rolling"] = [
         _classify_regime_dynamic(ulsi, q70, q85, q95)
         for ulsi, q70, q85, q95 in zip(out["ulsi"], out["q70_252"], out["q85_252"], out["q95_252"])
     ]

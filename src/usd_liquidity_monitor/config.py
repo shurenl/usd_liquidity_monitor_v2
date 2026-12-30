@@ -92,6 +92,13 @@ WEEKLY_SERIES: tuple[str, ...] = ("tga", "reserves", "fed_assets", "move_proxy")
 # computed from rolling quantiles in `metrics.compute_ulsi`.
 REGIME_THRESHOLDS: tuple[float, float, float] = (0.5, 1.5, 2.5)
 
+# Regime cut-offs on the ULSI scale (a weighted sum of z-scores, so roughly sigma units):
+# Normal < 0.5 <= Watch < 1.0 <= Tight < 1.5 <= Stress. Fixed rather than rolling quantiles
+# of ULSI itself: a rolling q70 labels ~30% of days non-Normal by construction (17% of the
+# calm, reserve-flush year 2021 came out Tight/Stress) and the bar drifts up during long
+# stress. Round numbers, not fitted to episodes; see README "Backtest".
+REGIME_CUTS: tuple[float, float, float] = (0.5, 1.0, 1.5)
+
 FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_API_URL = "https://api.stlouisfed.org/fred/series/observations"
 NYFED_SOFR_URL = "https://markets.newyorkfed.org/api/rates/secured/sofr/search.json"
