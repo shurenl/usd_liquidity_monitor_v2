@@ -48,6 +48,9 @@ ULSI composite (weights sum to 1):
 | Reserves (R) | 0.20 | z(-(detrended reserves 20D change)) |
 | Credit (C) | 0.20 | z(HY OAS) |
 
+Regime: Normal < 0.5 <= Watch < 1.0 <= Tight < 1.5 <= Stress (fixed cut-offs on the
+ULSI scale). The old rolling-quantile label is still computed as `regime_rolling`.
+
 IORB is spliced with IOER before 2021-07-29. Funding legs other than SOFR - IORB are
 optional; their weight is spread over the legs present that day.
 
@@ -75,6 +78,30 @@ Data handling changes:
   fallback; fetch errors keep their real reason in the report.
 - `ULSI_CACHE_DIR` keeps a last-good CSV per series; the workflow commits it daily.
 - Subject line leads with the data date and flags a repeat of the same data.
+
+### Backtest (2026-12-30)
+
+`scripts/dump_history.py` (or the daily workflow with `task=dump-history`) fetches every
+input from 2015; `scripts/backtest.py history.csv` replays ULSI. FRED serves ICE BofA HY
+OAS for the last 3 years only (from 2023-12-31), so the production index (HY credit leg)
+starts 2024-12. To see earlier episodes the backtest also runs a variant with Moody's
+Baa - 10Y (BAA10Y) as the credit leg; that variant starts 2019-03 (SOFR starts 2018-04).
+
+| Episode | Baa variant peak, fixed regime | rolling-quantile regime |
+|---|---|---|
+| 2019-09-17 repo spike | 2.44 Stress | NA (not enough history) |
+| 2020-03 dash for cash | 1.38 Tight | Stress |
+| 2023-03 SVB | 0.04 Normal | Normal |
+| 2025-10-31 month-end, heavy SRF use | 2.13 Stress | Stress |
+| 2025-12-31 year-end | 1.00 Watch | Watch |
+
+Share of days in Tight/Stress, Baa variant: 2021 0% fixed vs 17% rolling; 2022 4% vs 23%;
+2023 3% vs 20%; 2025 17% vs 26%. SVB is missed: funding spreads stayed calm and Fed lending
+raised reserves; ULSI measures funding/plumbing stress, not bank-solvency stress.
+
+The old main-branch code back-filled every series to the start of the window, so its
+history before Dec 2023 carries a constant HY OAS (and pre-2018 a constant SOFR); its
+reading for 2020-03 was -0.90 (Normal).
 
 ## Leveraged ETF Fragility Sub-Index
 
