@@ -48,13 +48,17 @@ jobs:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python scripts/dump_history.py --start 2015-01-01 --out history.csv
 
-      - name: Upload input history
+      # Pushed to a throwaway branch (not this one) so it can be read with plain git.
+      - name: Publish input history to branch backtest-data
         if: github.event_name == 'workflow_dispatch' && inputs.task == 'dump-history'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ulsi-input-history
-          path: history.csv
-          retention-days: 7
+        run: |
+          git config user.name "ulsi-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan backtest-data
+          git rm -rq --cached .
+          git add -f history.csv
+          git commit -qm "input history dump $(date -u +%F)"
+          git push -f origin backtest-data
 
       - name: Generate and send report
         if: github.event_name != 'workflow_dispatch' || inputs.task != 'dump-history'
