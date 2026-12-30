@@ -174,3 +174,13 @@ def test_regime_uses_fixed_cutoffs() -> None:
     assert [_classify_regime_fixed(x) for x in (0.2, 0.7, 1.2, 1.6, float("nan"))] == [
         "Normal", "Watch", "Tight", "Stress", "NA"
     ]
+
+
+def test_calendar_window_labels() -> None:
+    from usd_liquidity_monitor.report import _is_calendar_window
+
+    assert _is_calendar_window(date(2026, 12, 29)) == "year-end"
+    assert _is_calendar_window(date(2026, 1, 1)) == "year-end"
+    assert _is_calendar_window(date(2025, 9, 30)) == "quarter-end"
+    assert _is_calendar_window(date(2025, 10, 31)) == "month-end"
+    assert _is_calendar_window(date(2025, 10, 15)) is None
