@@ -55,7 +55,7 @@ jobs:
           git config user.name "ulsi-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan backtest-data
-          git rm -rq --cached .
+          git rm -rqf --cached .
           git add -f history.csv
           git commit -qm "input history dump $(date -u +%F)"
           git push -f origin backtest-data
