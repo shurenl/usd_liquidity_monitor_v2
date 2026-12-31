@@ -525,6 +525,16 @@ def _context_lines(data_date: date, table_df: pd.DataFrame) -> list[str]:
         srf = pd.to_numeric(tbl["raw_srf_usage"], errors="coerce").dropna()
         if not srf.empty:
             out.append(f"- Standing Repo Facility take-up: ${srf.iloc[-1]:.1f}bn on {srf.index[-1].date()} (20D max ${srf.tail(20).max():.1f}bn)")
+    if "raw_fed_loans" in tbl.columns:
+        loans = pd.to_numeric(tbl["raw_fed_loans"], errors="coerce").dropna() / 1000.0  # $mn -> $bn
+        if loans.shape[0] > 4:
+            weekly = loans[~loans.index.duplicated()].iloc[-5:]
+            change_4w = weekly.iloc[-1] - weekly.iloc[0]
+            out.append(
+                f"- Fed loans to banks (discount window, BTFP etc.): ${weekly.iloc[-1]:.0f}bn on {weekly.index[-1].date()},"
+                f" {change_4w:+.0f}bn over 4 weeks (SVB week of 2023-03-15: +$303bn). Bank-run stress shows here"
+                " before it shows in overnight funding spreads."
+            )
     if "raw_baa_10y" in tbl.columns:
         baa = pd.to_numeric(tbl["raw_baa_10y"], errors="coerce").dropna()
         if baa.shape[0] >= 252:
