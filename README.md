@@ -91,13 +91,26 @@ Baa - 10Y (BAA10Y) as the credit leg; that variant starts 2019-03 (SOFR starts 2
 |---|---|---|
 | 2019-09-17 repo spike | 2.44 Stress | NA (not enough history) |
 | 2020-03 dash for cash | 1.38 Tight | Stress |
-| 2023-03 SVB | 0.04 Normal | Normal |
+| 2023-03 SVB | 0.38 Normal (0.04 before reserves excluded Fed loans) | Tight |
 | 2025-10-31 month-end, heavy SRF use | 2.13 Stress | Stress |
 | 2025-12-31 year-end | 1.00 Watch | Watch |
 
 Share of days in Tight/Stress, Baa variant: 2021 0% fixed vs 17% rolling; 2022 4% vs 23%;
 2023 3% vs 20%; 2025 17% vs 26%. SVB is missed: funding spreads stayed calm and Fed lending
 raised reserves; ULSI measures funding/plumbing stress, not bank-solvency stress.
+
+Round 2 (2026-12-31):
+
+- Tier cut-offs checked against the HY credit leg actually published: over the overlap
+  (2024-12-18 to 2026-12-24, 527 days) HY- and Baa-based ULSI have the same spread
+  (std 0.68 vs 0.70), the same tier shares (Normal/Watch/Tight/Stress 75/17/6/2% vs
+  77/14/7/2%) and land in the same tier on 85% of days.
+- Weekly inputs: on days with no new H.4.1 print, the fiscal and reserves factors move by
+  0.009 and 0.012 on average (0% of their daily variance), against ~0.5 on print days, so the
+  forward-fill artefact seen in the old code is gone.
+- Reserves factor now excludes Fed loans to banks (WLCFLL). SVB peak 0.04 -> 0.38, still
+  Normal; no other episode or year moved by more than 1pp. Fed loans are shown as a context
+  line instead of being added to the index.
 
 The old main-branch code back-filled every series to the start of the window, so its
 history before Dec 2023 carries a constant HY OAS (and pre-2018 a constant SOFR); its

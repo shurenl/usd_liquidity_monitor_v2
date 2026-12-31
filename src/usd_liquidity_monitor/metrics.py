@@ -121,6 +121,11 @@ def compute_features(raw_df: pd.DataFrame) -> pd.DataFrame:
     sofr_p99 = _col_or_nan(wide, "sofr_p99")
     tga = _col_or_nan(wide, "tga")
     reserves = _col_or_nan(wide, "reserves")
+    if "fed_loans" in wide.columns:
+        # Reserves created by Fed emergency lending (discount window, BTFP, bridge banks) are a
+        # symptom of stress, not an easing. Without this, SVB week (+$425bn reserves, of which
+        # +$303bn were Fed loans) read as a large liquidity injection in the reserves factor.
+        reserves = reserves - _col_or_nan(wide, "fed_loans").fillna(0.0)
     hy_oas = _col_or_nan(wide, "hy_oas")
 
     reserves_trend_252 = reserves.rolling(window=ROLLING_WINDOW, min_periods=ROLLING_WINDOW).mean()

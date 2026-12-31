@@ -184,3 +184,18 @@ def test_calendar_window_labels() -> None:
     assert _is_calendar_window(date(2025, 9, 30)) == "quarter-end"
     assert _is_calendar_window(date(2025, 10, 31)) == "month-end"
     assert _is_calendar_window(date(2025, 10, 15)) is None
+
+
+def test_reserves_factor_excludes_fed_emergency_loans() -> None:
+    raw = _raw()
+    dates = sorted(raw[raw["series_name"] == "reserves"]["date"].unique())
+    # Fed lends 300 in the last 15 days and reserves rise by exactly that amount.
+    loans = pd.DataFrame({"date": dates, "series_name": "fed_loans", "value": 0.0, "source": "test"})
+    loans.loc[loans.index[-15:], "value"] = 300.0
+    bumped = raw.copy()
+    mask = (bumped["series_name"] == "reserves") & bumped["date"].isin(dates[-15:])
+    bumped.loc[mask, "value"] += 300.0
+    base = compute_features(raw)
+    with_loans = compute_features(pd.concat([bumped, loans], ignore_index=True))
+    pick = lambda f: f[f["feature_name"] == "reserves_delta20_detrended"].set_index("date")["value"]  # noqa: E731
+    np.testing.assert_allclose(pick(with_loans).tail(10), pick(base).tail(10), atol=1e-9)

@@ -39,6 +39,8 @@ SERIES_SPECS: dict[str, SeriesSpec] = {
     "ioer": SeriesSpec(source="fred", series_id="IOER", required=False),
     "on_rrp": SeriesSpec(source="fred", series_id="RRPONTSYD"),
     "reserves": SeriesSpec(source="fred", series_id="WRESBAL"),
+    # Fed loans to banks (discount window, BTFP, bridge banks...), H.4.1 Wednesday level, $mn.
+    "fed_loans": SeriesSpec(source="fred", series_id="WLCFLL", required=False),
     "fed_assets": SeriesSpec(source="fred", series_id="WALCL"),
     "tga": SeriesSpec(source="fred", series_id="WTREGEN"),
     "t_bill_3m": SeriesSpec(source="fred", series_id="TB3MS"),
@@ -86,7 +88,7 @@ CORE_DAILY_SERIES: tuple[str, ...] = ("sofr", "iorb", "hy_oas")
 # Forward-fill limits in business days. Weekly H.4.1 / Treasury series get a longer limit.
 FFILL_LIMIT_DAILY = 5
 FFILL_LIMIT_WEEKLY = 10
-WEEKLY_SERIES: tuple[str, ...] = ("tga", "reserves", "fed_assets", "move_proxy")
+WEEKLY_SERIES: tuple[str, ...] = ("tga", "reserves", "fed_assets", "move_proxy", "fed_loans")
 
 # Used by legacy fixed alert rule (`ULSI > 1.5 for 3 days`) while regime labels are now
 # computed from rolling quantiles in `metrics.compute_ulsi`.
